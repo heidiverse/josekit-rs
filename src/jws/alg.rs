@@ -278,6 +278,12 @@ impl KapunCryptoProvider for JosekitCryptoProvider {
     fn verifier(
         key_data: Vec<u8>,
     ) -> Result<Box<dyn kapun_crypto_provider::Verifier>, DecodingError> {
+        if let Ok(jwk) = std::str::from_utf8(key_data.as_slice()) {
+            let jws_verifier: Box<dyn JwsVerifier> = jwk
+                .try_into()
+                .map_err(|_| DecodingError::InvalidAlgorithm)?;
+            return Ok(jws_verifier);
+        }
         let jws_verifier: Box<dyn JwsVerifier> = key_data
             .as_slice()
             .try_into()
@@ -304,6 +310,12 @@ impl KapunCryptoProvider for JosekitCryptoProvider {
     }
 
     fn signer(key_data: Vec<u8>) -> Result<Box<dyn kapun_crypto_provider::Signer>, DecodingError> {
+        if let Ok(jwk) = std::str::from_utf8(key_data.as_slice()) {
+            let jws_signer: Box<dyn JwsSigner> = jwk
+                .try_into()
+                .map_err(|_| DecodingError::InvalidAlgorithm)?;
+            return Ok(jws_signer);
+        }
         let jws_signer: Box<dyn JwsSigner> = key_data
             .as_slice()
             .try_into()
@@ -334,5 +346,56 @@ mod tests {
         let kp: Box<dyn KeyPair> = sk.as_slice().try_into().unwrap();
         assert_eq!(kp.algorithm(), Some("ES256"));
         assert_eq!(kp.to_der_public_key(), pk);
+    }
+    #[test]
+    fn test_from_str() {
+        let k = Es256.generate_key_pair().unwrap();
+        let pk = k.to_jwk_public_key().to_string();
+        let sk = k.to_jwk_private_key().to_string();
+
+        let signer: Box<dyn JwsSigner> = sk.as_str().try_into().unwrap();
+        let verifier: Box<dyn JwsVerifier> = pk.as_str().try_into().unwrap();
+
+        let sig = signer.sign(b"test").unwrap();
+        verifier.verify(b"test", &sig).unwrap();
+    }
+    #[test]
+    #[cfg(feature = "kapun-provider")]
+    fn test_cryptoprovider() {
+        use kapun_crypto_provider::KapunCryptoProvider;
+
+        use crate::jws::alg::JosekitCryptoProvider;
+
+        let k = Es256.generate_key_pair().unwrap();
+        let pk = k.to_jwk_public_key().to_string();
+        let sk = k.to_jwk_private_key().to_string();
+
+        let Ok(signer) =
+            <JosekitCryptoProvider as KapunCryptoProvider>::signer(sk.as_bytes().to_vec())
+        else {
+            panic!("")
+        };
+        let Ok(verifier) =
+            <JosekitCryptoProvider as KapunCryptoProvider>::verifier(pk.as_bytes().to_vec())
+        else {
+            panic!("")
+        };
+
+        let sig = signer.kapun_sign(b"test".to_vec()).unwrap();
+        verifier.kapun_verify(b"test".to_vec(), sig).unwrap();
+
+        let k = Es256.generate_key_pair().unwrap();
+        let pk = k.to_der_public_key();
+        let sk = k.into_private_key().ec_key_der().unwrap();
+
+        let Ok(signer) = <JosekitCryptoProvider as KapunCryptoProvider>::signer(sk) else {
+            panic!("")
+        };
+        let Ok(verifier) = <JosekitCryptoProvider as KapunCryptoProvider>::verifier(pk) else {
+            panic!("")
+        };
+
+        let sig = signer.kapun_sign(b"test".to_vec()).unwrap();
+        verifier.kapun_verify(b"test".to_vec(), sig).unwrap();
     }
 }
