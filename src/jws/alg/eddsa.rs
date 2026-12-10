@@ -20,9 +20,16 @@ use crate::{kapun_signing_provider, kapun_verifying_provider};
 use crate::{JoseError, Value};
 
 #[derive(Debug, Eq, PartialEq, Copy, Clone)]
+/// EdDSA Algorithms as defined in https://www.iana.org/assignments/jose
 pub enum EddsaJwsAlgorithm {
-    /// EdDSA signature algorithms
+    /// _deprecated_ EdDSA signature algorithms
+    ///
+    /// Note: This algorithm identifier was deprecated to match behaviour of other jose iana algs (e.g. ES256) specifying expclicitly, which curve is being used (and which algorithm)
     Eddsa,
+    /// EdDSA using Curve25519 for Ed25519
+    Ed25519,
+    /// EdDSA using Curve448 for Ed448
+    Ed448,
 }
 
 impl EddsaJwsAlgorithm {
@@ -252,7 +259,11 @@ impl EddsaJwsAlgorithm {
 
 impl JwsAlgorithm for EddsaJwsAlgorithm {
     fn name(&self) -> &str {
-        "EdDSA"
+        match self {
+            EddsaJwsAlgorithm::Eddsa => "EdDSA",
+            EddsaJwsAlgorithm::Ed25519 => "Ed25519",
+            EddsaJwsAlgorithm::Ed448 => "Ed448",
+        }
     }
 
     fn box_clone(&self) -> Box<dyn JwsAlgorithm> {

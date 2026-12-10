@@ -184,7 +184,9 @@ mod tests {
         ECDH_ES_A192KW, ECDH_ES_A256KW, PBES2_HS256_A128KW, PBES2_HS384_A192KW, PBES2_HS512_A256KW,
         RSA1_5, RSA_OAEP, RSA_OAEP_256,
     };
+
     use crate::jwk::Jwk;
+    use crate::jws::alg::eddsa::EddsaJwsAlgorithm;
     use crate::jws::{
         EdDSA, JwsHeader, ES256, ES256K, ES384, ES512, HS256, HS384, HS512, PS256, PS384, PS512,
         RS256, RS384, RS512,
@@ -552,20 +554,26 @@ mod tests {
 
     #[test]
     fn test_external_jwt_verify_with_eddsa() -> Result<()> {
-        for alg in &[EdDSA] {
+        for alg in &[EdDSA, EddsaJwsAlgorithm::Ed25519, EddsaJwsAlgorithm::Ed448] {
             let jwk = Jwk::from_bytes(&load_file(match alg {
-                EdDSA => "jwk/OKP_Ed25519_public.jwk",
+                EdDSA | EddsaJwsAlgorithm::Ed25519 => "jwk/OKP_Ed25519_public.jwk",
+                EddsaJwsAlgorithm::Ed448 => "jwk/OKP_Ed448_public.jwk",
             })?)?;
             let verifier = alg.verifier_from_jwk(&jwk)?;
-            let jwt_string = String::from_utf8(load_file(&format!("jwt/{}.jwt", alg.name()))?)?;
+            let jwt_string = String::from_utf8(load_file(&format!("jwt/{}.jwt", alg.name()))?)?
+                .trim()
+                .to_string();
             let (payload, header) = jwt::decode_with_verifier(&jwt_string, &verifier)?;
 
             assert_eq!(header.algorithm(), Some(verifier.algorithm().name()));
             assert_eq!(payload.issuer(), Some("joe"));
-            assert_eq!(
-                payload.expires_at(),
-                Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1300819380))
-            );
+            // Only check expired claim in eddsa legacy case.
+            if matches!(alg, EdDSA) {
+                assert_eq!(
+                    payload.expires_at(),
+                    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1300819380))
+                );
+            }
             assert_eq!(
                 payload.claim("http://example.com/is_root"),
                 Some(&json!(true))
