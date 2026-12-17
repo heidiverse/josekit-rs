@@ -111,6 +111,17 @@ cargo publish
         <td>OKP (curve: Ed25519 or Ed448)</td>
     </tr>
     <tr>
+        <td>FN-DSA-512</td>
+        <td>FN-DSA (Falcon) post-quantum signature, NIST security level I
+            (pre-standard, see below)</td>
+        <td rowspan="2">AKP (JWK only)</td>
+    </tr>
+    <tr>
+        <td>FN-DSA-1024</td>
+        <td>FN-DSA (Falcon) post-quantum signature, NIST security level V
+            (pre-standard, see below)</td>
+    </tr>
+    <tr>
         <td>none</td>
         <td>No digital signature or MAC performed</td>
         <td>-</td>
@@ -288,6 +299,14 @@ cargo publish
     <td>OK</td>
     <td>-</td>
 </tr>
+<tr>
+    <td>FN-DSA</td>
+    <td>OK</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+</tr>
 </tbody>
 </table>
 
@@ -347,6 +366,14 @@ cargo publish
     <td>OK</td>
     <td>-</td>
     <td>OK</td>
+    <td>-</td>
+</tr>
+<tr>
+    <td>FN-DSA</td>
+    <td>OK</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
     <td>-</td>
 </tr>
 </tbody>
@@ -583,6 +610,52 @@ fn main() -> Result<(), JoseError> {
     // Verifying JWT
     let public_key = std::fs::read(PUBLIC_KEY).unwrap();
     let verifier = EdDSA.verifier_from_pem(&public_key)?;
+    let (payload, header) = jwt::decode_with_verifier(&jwt, &verifier)?;
+
+    Ok(())
+}
+```
+
+### Signing a JWT by FN-DSA
+
+FN-DSA (Falcon) is a post-quantum signature algorithm that uses two keys: public and private.
+It has two algorithms: FN-DSA-512 and FN-DSA-1024.
+They require the `pqc` feature, which is enabled by default.
+
+FN-DSA support is **pre-standard**: it follows
+[draft-ietf-cose-falcon-07](https://datatracker.ietf.org/doc/draft-ietf-cose-falcon/07/),
+and FIPS 206 is not published yet. Key and signature formats may still change,
+so keys and tokens may not interoperate with other implementations or with
+future versions of this library.
+
+FN-DSA keys are only supported as JWKs (key type "AKP"): no PEM or DER encoding
+is defined yet. The `*_from_der` / `*_from_pem` functions return an error, and
+the `to_der_*` / `to_pem_*` methods of FN-DSA keys **panic**, so use the
+`to_jwk_*` methods to export keys.
+OpenSSL cannot generate FN-DSA keys, so generate them with josekit.
+
+```rust
+use josekit::{JoseError, jwk::KeyPair, jws::{JwsHeader, FNDSA512}, jwt::{self, JwtPayload}};
+
+fn main() -> Result<(), JoseError> {
+    let mut header = JwsHeader::new();
+    header.set_token_type("JWT");
+
+    let mut payload = JwtPayload::new();
+    payload.set_subject("subject");
+
+    // Generate a key pair and export it as JWKs.
+    // The private JWK contains the private key: store it securely.
+    let key_pair = FNDSA512.generate_key_pair()?;
+    let private_key = key_pair.to_jwk_private_key();
+    let public_key = key_pair.to_jwk_public_key();
+
+    // Signing JWT
+    let signer = FNDSA512.signer_from_jwk(&private_key)?;
+    let jwt = jwt::encode_with_signer(&payload, &header, &signer)?;
+
+    // Verifying JWT
+    let verifier = FNDSA512.verifier_from_jwk(&public_key)?;
     let (payload, header) = jwt::decode_with_verifier(&jwt, &verifier)?;
 
     Ok(())
@@ -910,3 +983,4 @@ dual licensed as above, without any additional terms or conditions.
 - [RFC8410: Algorithm Identifiers for Ed25519, Ed448, X25519, and X448 for Use in the Internet X.509 Public Key Infrastructure](https://tools.ietf.org/html/rfc8410)
 - [RFC8037: CFRG Elliptic Curve Diffie-Hellman (ECDH) and Signatures in JSON Object Signing and Encryption (JOSE)](https://tools.ietf.org/html/rfc8037)
 - [RFC7468: Textual Encodings of PKIX, PKCS, and CMS Structures](https://tools.ietf.org/html/rfc7468)
+- [draft-ietf-cose-falcon-07: FN-DSA for JOSE and COSE](https://datatracker.ietf.org/doc/draft-ietf-cose-falcon/07/)
