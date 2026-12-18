@@ -96,14 +96,16 @@ impl PrivateKey {
 
     /// Derive the public key from the private key.
     pub fn public_key(&self) -> Result<PublicKey, anyhow::Error> {
-        Ok(match self {
-            PrivateKey::FnDsa512(encoded) => {
-                PublicKey::FnDsa512(derive_public_key::<fn_dsa::SigningKey512>(encoded)?)
-            }
-            PrivateKey::FnDsa1024(encoded) => {
-                PublicKey::FnDsa1024(derive_public_key::<fn_dsa::SigningKey1024>(encoded)?)
-            }
-        })
+        match self {
+            PrivateKey::FnDsa512(encoded) => PublicKey::from_bytes(
+                &derive_public_key::<fn_dsa::SigningKey512>(encoded)?,
+                FnDsa::FnDsa512,
+            ),
+            PrivateKey::FnDsa1024(encoded) => PublicKey::from_bytes(
+                &derive_public_key::<fn_dsa::SigningKey1024>(encoded)?,
+                FnDsa::FnDsa1024,
+            ),
+        }
     }
 }
 
@@ -118,10 +120,19 @@ fn derive_public_key<K: SigningKey>(encoded: &[u8]) -> Result<Vec<u8>, anyhow::E
     Ok(pk)
 }
 
+/// Holds both forms of the public key: `key` is decoded once, when the key is
+/// created, so verifying does not parse it again; `encoded` is kept for JWK
+/// export, because `fn-dsa`'s `VerifyingKey` cannot be encoded back.
 #[derive(Debug, Clone)]
 pub enum PublicKey {
-    FnDsa512(Vec<u8>),
-    FnDsa1024(Vec<u8>),
+    FnDsa512 {
+        encoded: Vec<u8>,
+        key: VerifyingKey512,
+    },
+    FnDsa1024 {
+        encoded: Vec<u8>,
+        key: VerifyingKey1024,
+    },
 }
 
 impl PublicKey {
@@ -140,27 +151,41 @@ impl PublicKey {
                 pub_key.len()
             );
         }
-        let valid = match variant {
-            FnDsa::FnDsa512 => VerifyingKey512::decode(pub_key).is_some(),
-            FnDsa::FnDsa1024 => VerifyingKey1024::decode(pub_key).is_some(),
-        };
-        if !valid {
-            bail!("Invalid FN-DSA public key for {}.", variant);
-        }
+        let invalid = || anyhow!("Invalid FN-DSA public key for {}.", variant);
         Ok(match variant {
-            FnDsa::FnDsa512 => PublicKey::FnDsa512(pub_key.to_vec()),
-            FnDsa::FnDsa1024 => PublicKey::FnDsa1024(pub_key.to_vec()),
+            FnDsa::FnDsa512 => PublicKey::FnDsa512 {
+                key: VerifyingKey512::decode(pub_key).ok_or_else(invalid)?,
+                encoded: pub_key.to_vec(),
+            },
+            FnDsa::FnDsa1024 => PublicKey::FnDsa1024 {
+                key: VerifyingKey1024::decode(pub_key).ok_or_else(invalid)?,
+                encoded: pub_key.to_vec(),
+            },
         })
+    }
+
+    pub fn variant(&self) -> FnDsa {
+        match self {
+            PublicKey::FnDsa512 { .. } => FnDsa::FnDsa512,
+            PublicKey::FnDsa1024 { .. } => FnDsa::FnDsa1024,
+        }
+    }
+
+    /// The encoded public key (the bytes of `pub` in a JWK).
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            PublicKey::FnDsa512 { encoded, .. } | PublicKey::FnDsa1024 { encoded, .. } => encoded,
+        }
     }
 
     pub fn verify_signature(&self, msg: &[u8], signature: &[u8]) -> Result<(), anyhow::Error> {
         let valid = match self {
-            PublicKey::FnDsa512(encoded) => VerifyingKey512::decode(encoded)
-                .ok_or_else(|| anyhow!("Failed to decode verifying key"))?
-                .verify(signature, &DOMAIN_NONE, &HASH_ID_RAW, msg),
-            PublicKey::FnDsa1024(encoded) => VerifyingKey1024::decode(encoded)
-                .ok_or_else(|| anyhow!("Failed to decode verifying key"))?
-                .verify(signature, &DOMAIN_NONE, &HASH_ID_RAW, msg),
+            PublicKey::FnDsa512 { key, .. } => {
+                key.verify(signature, &DOMAIN_NONE, &HASH_ID_RAW, msg)
+            }
+            PublicKey::FnDsa1024 { key, .. } => {
+                key.verify(signature, &DOMAIN_NONE, &HASH_ID_RAW, msg)
+            }
         };
         if valid {
             Ok(())
@@ -190,15 +215,13 @@ impl PublicKeyTrait for PublicKey {
     }
 
     fn to_jwk_public_key(&self) -> Jwk {
-        let (variant, encoded) = match self {
-            PublicKey::FnDsa512(encoded) => (FnDsa::FnDsa512, encoded),
-            PublicKey::FnDsa1024(encoded) => (FnDsa::FnDsa1024, encoded),
-        };
         let mut jwk = Jwk::new("AKP");
-        jwk.set_algorithm(variant.name());
+        jwk.set_algorithm(self.variant().name());
         jwk.set_parameter(
             "pub",
-            Some(Value::String(util::encode_base64_urlsafe_nopad(encoded))),
+            Some(Value::String(util::encode_base64_urlsafe_nopad(
+                self.as_bytes(),
+            ))),
         )
         .expect("a string `pub` is always a valid JWK parameter");
         jwk
@@ -430,12 +453,11 @@ impl FnDsaKeyPair {
                 .private_key
                 .public_key()
                 .expect("FnDsaKeyPair always holds a valid FN-DSA key");
-            let encoded = match &public_key {
-                PublicKey::FnDsa512(encoded) | PublicKey::FnDsa1024(encoded) => encoded,
-            };
             jwk.set_parameter(
                 "pub",
-                Some(Value::String(util::encode_base64_urlsafe_nopad(encoded))),
+                Some(Value::String(util::encode_base64_urlsafe_nopad(
+                    public_key.as_bytes(),
+                ))),
             )
             .expect("a string `pub` is always a valid JWK parameter");
         }
