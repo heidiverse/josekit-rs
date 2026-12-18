@@ -42,28 +42,27 @@ impl FndsaAlgorithm {
     pub fn signer_from_jwk(&self, jwk: &Jwk) -> Result<FndsaJwsSigner, JoseError> {
         (|| -> anyhow::Result<FndsaJwsSigner> {
             match jwk.key_use() {
-                Some(val) if val == "sig" => {}
-                None => {}
-                Some(val) => bail!("A parameter use must be sig: {}", val),
+                Some(val) if val != "sig" => {
+                    bail!("A parameter use must be sig: {}", val)
+                }
+                _ => {}
             }
             if !jwk.is_for_key_operation("sign") {
                 bail!("A parameter key_ops must contains sign.");
             }
             match jwk.algorithm() {
-                Some(val) if val == self.name() => {}
-                Some(val) => bail!("A parameter alg must be {} but is {}", self.name(), val),
-                None => {}
+                Some(val) if val != self.name() => {
+                    bail!("A parameter alg must be {} but is {}", self.name(), val)
+                }
+                _ => {}
             }
             let keypair = FnDsaKeyPair::from_jwk(jwk)?;
-            match keypair.variant() {
-                val if val == self.variant() => {}
-                _ => {
-                    bail!(
-                        "Mismatching key variant: Got {} but expected {}",
-                        keypair.variant(),
-                        self.variant()
-                    )
-                }
+            if keypair.variant() != self.variant() {
+                bail!(
+                    "Mismatching key variant: Got {} but expected {}",
+                    keypair.variant(),
+                    self.variant()
+                )
             }
             let sk = keypair.into_private_key();
             let key_id = jwk.key_id().map(|val| val.to_string());
@@ -79,23 +78,22 @@ impl FndsaAlgorithm {
     /// Return a verifier from a public key formatted as a JWK of AKP type.
     pub fn verifier_from_jwk(&self, jwk: &Jwk) -> Result<FndsaJwsVerifier, JoseError> {
         (|| -> anyhow::Result<FndsaJwsVerifier> {
-            match jwk.key_type() {
-                val if val == "AKP" => {}
-                val => bail!("A parameter kty must be AKP: {}", val),
+            if jwk.key_type() != "AKP" {
+                bail!("A parameter kty must be AKP: {}", jwk.key_type())
             }
 
             match jwk.key_use() {
-                Some(val) if val == "sig" => {}
-                None => {}
-                Some(val) => bail!("A parameter use must be sig: {}", val),
+                Some(val) if val != "sig" => bail!("A parameter use must be sig: {}", val),
+                _ => {}
             }
             if !jwk.is_for_key_operation("verify") {
                 bail!("A parameter key_ops must contain verify.");
             }
             match jwk.algorithm() {
-                Some(val) if val == self.name() => {}
-                Some(val) => bail!("A parameter alg must be {} but is {}", self.name(), val),
-                None => {}
+                Some(val) if val != self.name() => {
+                    bail!("A parameter alg must be {} but is {}", self.name(), val)
+                }
+                _ => {}
             }
             let r#pub = match jwk.parameter("pub") {
                 Some(Value::String(val)) => util::decode_base64_urlsafe_no_pad(val)?,
@@ -227,10 +225,7 @@ impl JwsSigner for FndsaJwsSigner {
     }
 
     fn key_id(&self) -> Option<&str> {
-        match &self.key_id {
-            Some(val) => Some(val.as_ref()),
-            None => None,
-        }
+        self.key_id.as_deref()
     }
 
     fn signature_len(&self) -> usize {
@@ -239,7 +234,8 @@ impl JwsSigner for FndsaJwsSigner {
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, JoseError> {
-        (|| -> anyhow::Result<Vec<u8>> { self.private_key.sign(message) })()
+        self.private_key
+            .sign(message)
             .map_err(|err| JoseError::InvalidSignature(err))
     }
 
@@ -309,10 +305,7 @@ impl JwsVerifier for FndsaJwsVerifier {
     }
 
     fn key_id(&self) -> Option<&str> {
-        match &self.key_id {
-            Some(val) => Some(val.as_ref()),
-            None => None,
-        }
+        self.key_id.as_deref()
     }
 
     fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), JoseError> {
@@ -488,7 +481,9 @@ mod tests {
             let mut tampered = signature.clone();
             tampered[signature.len() / 2] ^= 0x01;
             assert!(verifier.verify(input, &tampered).is_err());
-            assert!(verifier.verify(input, &signature[..signature.len() - 1]).is_err());
+            assert!(verifier
+                .verify(input, &signature[..signature.len() - 1])
+                .is_err());
 
             // A signature from a different key must fail.
             let (other_private_jwk, _) = generate_jwks(alg)?;
@@ -632,13 +627,26 @@ mod tests {
         // return an error, never panic.
         let input = b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
         for alg in ALGS {
-            let is_invalid_key_format = |err: JoseError| matches!(err, JoseError::InvalidKeyFormat(_));
-            assert!(is_invalid_key_format(alg.key_pair_from_der(input).unwrap_err()));
-            assert!(is_invalid_key_format(alg.key_pair_from_pem(input).unwrap_err()));
-            assert!(is_invalid_key_format(alg.signer_from_der(input).unwrap_err()));
-            assert!(is_invalid_key_format(alg.signer_from_pem(input).unwrap_err()));
-            assert!(is_invalid_key_format(alg.verifier_from_der(input).unwrap_err()));
-            assert!(is_invalid_key_format(alg.verifier_from_pem(input).unwrap_err()));
+            let is_invalid_key_format =
+                |err: JoseError| matches!(err, JoseError::InvalidKeyFormat(_));
+            assert!(is_invalid_key_format(
+                alg.key_pair_from_der(input).unwrap_err()
+            ));
+            assert!(is_invalid_key_format(
+                alg.key_pair_from_pem(input).unwrap_err()
+            ));
+            assert!(is_invalid_key_format(
+                alg.signer_from_der(input).unwrap_err()
+            ));
+            assert!(is_invalid_key_format(
+                alg.signer_from_pem(input).unwrap_err()
+            ));
+            assert!(is_invalid_key_format(
+                alg.verifier_from_der(input).unwrap_err()
+            ));
+            assert!(is_invalid_key_format(
+                alg.verifier_from_pem(input).unwrap_err()
+            ));
         }
     }
 
