@@ -52,6 +52,13 @@ pub use MldsaJwsAlgorithm::MlDSA65;
 #[cfg(feature = "pqc")]
 pub use MldsaJwsAlgorithm::MlDSA87;
 
+#[cfg(feature = "pqc")]
+use crate::jws::alg::fn_dsa::FndsaAlgorithm;
+#[cfg(feature = "pqc")]
+pub use FndsaAlgorithm::FnDSA1024 as FNDSA1024;
+#[cfg(feature = "pqc")]
+pub use FndsaAlgorithm::FnDSA512 as FNDSA512;
+
 static DEFAULT_CONTEXT: LazyLock<JwsContext> = LazyLock::new(|| JwsContext::new());
 
 /// Return a representation of the data that is formatted by compact serialization.

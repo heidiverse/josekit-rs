@@ -13,6 +13,8 @@ use crate::{
 
 pub mod ecdsa;
 pub mod eddsa;
+#[cfg(feature = "pqc")]
+pub mod fn_dsa;
 pub mod hmac;
 #[cfg(feature = "kapun-provider")]
 mod kapun;
@@ -167,6 +169,13 @@ impl TryFrom<&str> for Box<dyn JwsVerifier> {
             };
             return Ok(Box::new(verifier));
         }
+        #[cfg(feature = "pqc")]
+        for alg in [crate::jws::FNDSA512, crate::jws::FNDSA1024] {
+            let Ok(verifier) = alg.verifier_from_jwk(&jwk) else {
+                continue;
+            };
+            return Ok(Box::new(verifier));
+        }
         bail!("invalid algorithm")
     }
 }
@@ -212,6 +221,13 @@ impl TryFrom<&str> for Box<dyn JwsSigner> {
             crate::jws::MlDSA65,
             crate::jws::MlDSA87,
         ] {
+            let Ok(signer) = alg.signer_from_jwk(&jwk) else {
+                continue;
+            };
+            return Ok(Box::new(signer));
+        }
+        #[cfg(feature = "pqc")]
+        for alg in [crate::jws::FNDSA512, crate::jws::FNDSA1024] {
             let Ok(signer) = alg.signer_from_jwk(&jwk) else {
                 continue;
             };
