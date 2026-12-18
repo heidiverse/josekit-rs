@@ -7,6 +7,7 @@ use fn_dsa::{
 };
 use rand_core::OsRng;
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 // The trait is renamed because this file defines its own `PublicKey` enum.
 use crate::jwk::{Jwk, KeyPair, PublicKey as PublicKeyTrait};
@@ -50,10 +51,12 @@ impl fmt::Display for FnDsa {
 
 /// Holds the encoded signing key: `fn-dsa` keys need `&mut self` to sign and
 /// are not `Clone`, so a fresh key is decoded for each signature.
+///
+/// The bytes are wiped from memory when the key is dropped (`Zeroizing`).
 #[derive(Clone)]
 pub enum PrivateKey {
-    FnDsa512(Vec<u8>),
-    FnDsa1024(Vec<u8>),
+    FnDsa512(Zeroizing<Vec<u8>>),
+    FnDsa1024(Zeroizing<Vec<u8>>),
 }
 
 /// Never print key material: shows only the variant, as `PrivateKey(FnDsa512, ..)`.
@@ -252,24 +255,34 @@ impl FnDsaKeyPair {
     pub fn generate(variant: FnDsa) -> Result<FnDsaKeyPair, JoseError> {
         match variant {
             FnDsa::FnDsa512 => {
-                let mut sign_key = [0u8; sign_key_size(FN_DSA_LOGN_512)];
+                let mut sign_key = Zeroizing::new([0u8; sign_key_size(FN_DSA_LOGN_512)]);
                 let mut vrfy_key = [0u8; vrfy_key_size(FN_DSA_LOGN_512)];
                 let mut kg = fn_dsa::KeyPairGenerator512::default();
-                kg.keygen(FN_DSA_LOGN_512, &mut OsRng, &mut sign_key, &mut vrfy_key);
+                kg.keygen(
+                    FN_DSA_LOGN_512,
+                    &mut OsRng,
+                    &mut sign_key[..],
+                    &mut vrfy_key,
+                );
                 Ok(FnDsaKeyPair {
-                    private_key: PrivateKey::FnDsa512(sign_key.to_vec()),
+                    private_key: PrivateKey::FnDsa512(Zeroizing::new(sign_key.to_vec())),
                     variant,
                     algorithm: None,
                     key_id: None,
                 })
             }
             FnDsa::FnDsa1024 => {
-                let mut sign_key = [0u8; sign_key_size(FN_DSA_LOGN_1024)];
+                let mut sign_key = Zeroizing::new([0u8; sign_key_size(FN_DSA_LOGN_1024)]);
                 let mut vrfy_key = [0u8; vrfy_key_size(FN_DSA_LOGN_1024)];
                 let mut kg = fn_dsa::KeyPairGenerator1024::default();
-                kg.keygen(FN_DSA_LOGN_1024, &mut OsRng, &mut sign_key, &mut vrfy_key);
+                kg.keygen(
+                    FN_DSA_LOGN_1024,
+                    &mut OsRng,
+                    &mut sign_key[..],
+                    &mut vrfy_key,
+                );
                 Ok(FnDsaKeyPair {
-                    private_key: PrivateKey::FnDsa1024(sign_key.to_vec()),
+                    private_key: PrivateKey::FnDsa1024(Zeroizing::new(sign_key.to_vec())),
                     variant,
                     algorithm: None,
                     key_id: None,
@@ -286,8 +299,10 @@ impl FnDsaKeyPair {
                 "AKP" => {}
                 val => bail!("A parameter kty must be AKP: {}", val),
             };
-            let r#priv: Vec<u8> = match jwk.parameter("priv") {
-                Some(Value::String(val)) => util::decode_base64_urlsafe_no_pad(val)?,
+            let r#priv: Zeroizing<Vec<u8>> = match jwk.parameter("priv") {
+                Some(Value::String(val)) => {
+                    Zeroizing::new(util::decode_base64_urlsafe_no_pad(val)?)
+                }
                 Some(_) => bail!("A parameter priv must be a string."),
                 None => bail!("A parameter priv is required."),
             };
@@ -332,10 +347,10 @@ impl FnDsaKeyPair {
             }
 
             // fn-dsa's key format is the draft's private key followed by
-            // SHAKE256(pub). Allocate the full size up front so the vector is
-            // not reallocated. Note: key bytes (here and in `r#priv`) are not
-            // wiped from memory yet.
-            let mut encoded = Vec::with_capacity(sign_key_size(logn));
+            // SHAKE256(pub). `Zeroizing` only wipes the current buffer, so
+            // allocate the full size up front: a reallocation would free the
+            // old buffer, with a copy of `priv`, without wiping it.
+            let mut encoded = Zeroizing::new(Vec::with_capacity(sign_key_size(logn)));
             encoded.extend_from_slice(&r#priv);
             encoded.extend_from_slice(&fn_dsa::hashed_vrfykey_from_vrfykey(&r#pub));
 
@@ -554,12 +569,18 @@ mod tests {
             // The private JWK also carries `pub`, so it can be read back in.
             let jwk_private = key_pair_1.to_jwk_private_key();
             assert_eq!(jwk_private, jwk_key_pair_1);
-            assert_eq!(FnDsaKeyPair::from_jwk(&jwk_private)?.to_jwk_key_pair(), jwk_key_pair_1);
+            assert_eq!(
+                FnDsaKeyPair::from_jwk(&jwk_private)?.to_jwk_key_pair(),
+                jwk_key_pair_1
+            );
 
             // The public JWK carries `pub` only.
             let jwk_public = key_pair_1.to_jwk_public_key();
             assert!(jwk_public.parameter("priv").is_none());
-            assert_eq!(decode_param(&jwk_public, "pub"), decode_param(&jwk_key_pair_1, "pub"));
+            assert_eq!(
+                decode_param(&jwk_public, "pub"),
+                decode_param(&jwk_key_pair_1, "pub")
+            );
         }
 
         Ok(())
@@ -577,7 +598,9 @@ mod tests {
             assert_eq!(signature.len(), fn_dsa::signature_size(variant.logn()));
             public_key.verify_signature(message, &signature)?;
 
-            assert!(public_key.verify_signature(b"abcde12346", &signature).is_err());
+            assert!(public_key
+                .verify_signature(b"abcde12346", &signature)
+                .is_err());
             let mut tampered = signature.clone();
             tampered[signature.len() / 2] ^= 0x01;
             assert!(public_key.verify_signature(message, &tampered).is_err());
@@ -661,7 +684,10 @@ mod tests {
             };
             invalid.push(("fn-dsa-format priv", with_param(&jwk, "priv", full)?));
 
-            invalid.push(("all-zero priv", with_param(&jwk, "priv", &vec![0; r#priv.len()])?));
+            invalid.push((
+                "all-zero priv",
+                with_param(&jwk, "priv", &vec![0; r#priv.len()])?,
+            ));
 
             // `priv` of this key with `pub` of another key of the same size.
             let other_jwk = FnDsaKeyPair::generate(variant)?.to_jwk_key_pair();
@@ -712,7 +738,11 @@ mod tests {
                 format!("{:#?}", key_pair),
                 format!("{:?}", private_key),
             ] {
-                assert!(!printed.contains(leaked_prefix), "Debug leaks key bytes: {}", printed);
+                assert!(
+                    !printed.contains(leaked_prefix),
+                    "Debug leaks key bytes: {}",
+                    printed
+                );
                 assert!(printed.contains("PrivateKey("));
             }
         }
