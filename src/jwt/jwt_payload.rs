@@ -312,7 +312,7 @@ impl Display for JwtPayload {
     }
 }
 
-/// The time `num` seconds after 1970. `None` if  negative or too big for `SystemTime`
+/// The time `num` seconds after 1970. `None` if negative or too big for `SystemTime`
 fn to_system_time(num: &Number) -> Option<SystemTime> {
     let unix_timestamp = Duration::try_from_secs_f64(num.as_f64()?).ok()?;
     SystemTime::UNIX_EPOCH.checked_add(unix_timestamp)
@@ -323,7 +323,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use anyhow::Result;
-    use serde_json::{json, Number, Value};
+    use serde_json::{json, Map, Number, Value};
 
     use super::JwtPayload;
 
@@ -406,6 +406,55 @@ mod tests {
         assert!(
             matches!(payload.claim("payload_claim"), Some(val) if val == &json!("payload_claim"))
         );
+
+        Ok(())
+    }
+
+    /// Parses a payload with a single claim, as it would come from a JWT.
+    fn parse(key: &str, value: &str) -> Result<JwtPayload> {
+        let map: Map<String, Value> = serde_json::from_str(&format!(r#"{{"{key}":{value}}}"#))?;
+        Ok(JwtPayload::from_map(map)?)
+    }
+
+    #[test]
+    fn test_time_claims_that_fit_a_system_time() -> Result<()> {
+        for (value, expected) in [
+            ("0", Duration::ZERO),
+            ("1300819380.5", Duration::from_millis(1300819380500)),
+            // The end of the year 9999, often used for "never".
+            ("253402300799", Duration::from_secs(253402300799)),
+        ] {
+            let expected = Some(SystemTime::UNIX_EPOCH + expected);
+            assert_eq!(parse("exp", value)?.expires_at(), expected);
+            assert_eq!(parse("nbf", value)?.not_before(), expected);
+            assert_eq!(parse("iat", value)?.issued_at(), expected);
+        }
+
+        Ok(())
+    }
+
+    /// Refused as a whole: reading them as `None` would look like a missing claim, which
+    /// `JwtPayloadValidator` skips.
+    #[test]
+    fn test_time_claims_that_fit_no_system_time() -> Result<()> {
+        for key in ["exp", "nbf", "iat"] {
+            for value in [
+                "-1",
+                "-0.5",
+                // Fits into a `Duration`, but the time doesn't fit into a `SystemTime`.
+                "1e19",
+                // `u64::MAX`
+                "18446744073709551615",
+                "1e300",
+            ] {
+                assert!(parse(key, value).is_err(), "{key}: {value}");
+
+                let mut payload = JwtPayload::new();
+                let value = serde_json::from_str(value)?;
+                assert!(payload.set_claim(key, Some(value)).is_err(), "{key}");
+                assert!(payload.claim(key).is_none());
+            }
+        }
 
         Ok(())
     }

@@ -472,7 +472,11 @@ impl Deref for MldsaJwsVerifier {
 
 #[cfg(test)]
 mod tests {
-    use crate::jwk::KeyPair;
+    use crate::{
+        jwk::KeyPair,
+        jws::JwsHeader,
+        jwt::{self, JwtPayload},
+    };
 
     use super::*;
 
@@ -724,6 +728,44 @@ mod tests {
             verifier
                 .verify(input, &signature)
                 .expect_err("Unmatched signature did not fail");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn signature_len_is_the_real_length() -> Result<()> {
+        for alg in &[
+            MldsaJwsAlgorithm::MlDSA44,
+            MldsaJwsAlgorithm::MlDSA65,
+            MldsaJwsAlgorithm::MlDSA87,
+        ] {
+            let signer = alg.signer_from_der(&alg.generate_key_pair()?.to_der_private_key())?;
+            assert_eq!(signer.signature_len(), signer.sign(b"abcde12345")?.len());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn encode_and_decode_jwt_with_mldsa() -> Result<()> {
+        let mut payload = JwtPayload::new();
+        payload.set_subject("subject");
+
+        for alg in &[
+            MldsaJwsAlgorithm::MlDSA44,
+            MldsaJwsAlgorithm::MlDSA65,
+            MldsaJwsAlgorithm::MlDSA87,
+        ] {
+            let key_pair = alg.generate_key_pair()?;
+
+            let signer = alg.signer_from_der(&key_pair.to_der_private_key())?;
+            let jwt = jwt::encode_with_signer(&payload, &JwsHeader::new(), &signer)?;
+
+            let verifier = alg.verifier_from_der(&key_pair.to_der_public_key())?;
+            let (decoded, header) = jwt::decode_with_verifier(&jwt, &verifier)?;
+            assert_eq!(decoded, payload);
+            assert_eq!(header.algorithm(), Some(alg.name()));
         }
 
         Ok(())
