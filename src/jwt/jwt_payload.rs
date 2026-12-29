@@ -143,10 +143,7 @@ impl JwtPayload {
     /// Return the system time for expires at payload claim (exp).
     pub fn expires_at(&self) -> Option<SystemTime> {
         match self.claims.get("exp") {
-            Some(Value::Number(val)) => match val.as_f64() {
-                Some(val) => Some(SystemTime::UNIX_EPOCH + Duration::from_secs_f64(val)),
-                None => None,
-            },
+            Some(Value::Number(val)) => to_system_time(val),
             _ => None,
         }
     }
@@ -171,10 +168,7 @@ impl JwtPayload {
     /// Return the system time for not before payload claim (nbf).
     pub fn not_before(&self) -> Option<SystemTime> {
         match self.claims.get("nbf") {
-            Some(Value::Number(val)) => match val.as_f64() {
-                Some(val) => Some(SystemTime::UNIX_EPOCH + Duration::from_secs_f64(val)),
-                None => None,
-            },
+            Some(Value::Number(val)) => to_system_time(val),
             _ => None,
         }
     }
@@ -199,10 +193,7 @@ impl JwtPayload {
     /// Return the time for a issued at payload claim (iat).
     pub fn issued_at(&self) -> Option<SystemTime> {
         match self.claims.get("iat") {
-            Some(Value::Number(val)) => match val.as_f64() {
-                Some(val) => Some(SystemTime::UNIX_EPOCH + Duration::from_secs_f64(val)),
-                None => None,
-            },
+            Some(Value::Number(val)) => to_system_time(val),
             _ => None,
         }
     }
@@ -285,9 +276,9 @@ impl JwtPayload {
                     _ => bail!("The JWT {} payload claim must be a string or array.", key),
                 },
                 "exp" | "nbf" | "iat" => match &value {
-                    Value::Number(val) if !is_negative(val) => {}
+                    Value::Number(val) if to_system_time(val).is_some() => {}
                     Value::Number(val) => bail!(
-                        "The JWT {} payload claim must be a 64bit positive integer or floating point: {}",
+                        "The JWT {} payload claim must be a non-negative number that fits a time: {}",
                         key,
                         val,
                     ),
@@ -321,16 +312,10 @@ impl Display for JwtPayload {
     }
 }
 
-fn is_negative(num: &Number) -> bool {
-    if let Some(num) = num.as_i128() {
-        num < 0
-    } else if let Some(num) = num.as_i64() {
-        num < 0
-    } else if let Some(num) = num.as_f64() {
-        num < 0.0
-    } else {
-        false
-    }
+/// The time `num` seconds after 1970. `None` if  negative or too big for `SystemTime`
+fn to_system_time(num: &Number) -> Option<SystemTime> {
+    let unix_timestamp = Duration::try_from_secs_f64(num.as_f64()?).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(unix_timestamp)
 }
 
 #[cfg(test)]
