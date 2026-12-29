@@ -273,7 +273,12 @@ impl JwsSigner for MldsaJwsSigner {
     }
 
     fn signature_len(&self) -> usize {
-        unimplemented!("WHY IS THIS NEEDED");
+        match self.algorithm {
+            // FIPS 204, Table 2 for reference
+            MldsaJwsAlgorithm::MlDSA44 => 2420,
+            MldsaJwsAlgorithm::MlDSA65 => 3309,
+            MldsaJwsAlgorithm::MlDSA87 => 4627,
+        }
     }
 
     fn key_id(&self) -> Option<&str> {
